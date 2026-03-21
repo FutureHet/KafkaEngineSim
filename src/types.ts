@@ -11,11 +11,11 @@ export interface KafkaMessage {
 export interface KafkaPartition {
     id: number;
     topicId: string;
-    brokerId: string;
+    leadBrokerId: string;       // The broker that is leader for this partition
+    replicaBrokerIds: string[]; // All brokers that host a replica
     messages: KafkaMessage[];
     logEndOffset: number;
     highWatermark: number;
-    isLeader: boolean;
 }
 
 export interface KafkaTopic {
@@ -43,4 +43,14 @@ export interface BrokerNode {
     host: string;
     status: 'online' | 'offline' | 'rebalancing';
     isController: boolean;
+}
+
+// Tracks a single message animation event
+export interface MessageFlowEvent {
+    id: string;
+    type: 'produce' | 'consume';
+    brokerId: string;
+    partitionId: number;
+    consumerId?: string;
+    timestamp: number;
 }
