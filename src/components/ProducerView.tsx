@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { simulator } from '../engine/KafkaSimulator';
-import { Layers, Play, Zap, Terminal } from 'lucide-react';
+import { Play, Zap, Terminal } from 'lucide-react';
 
 interface ProducerViewProps {
     topicId: string;
@@ -61,8 +61,8 @@ export const ProducerView: React.FC<ProducerViewProps> = ({ topicId, onMessagePr
                             key={size}
                             onClick={() => setBatchSize(size)}
                             className={`flex-1 py-2 rounded-lg text-[10px] font-bold tracking-widest uppercase transition-all border ${batchSize === size
-                                    ? 'bg-accent-blue/15 border-accent-blue/40 text-accent-blue'
-                                    : 'bg-white/[0.02] border-white/5 text-dim hover:text-white/60 hover:bg-white/5'
+                                ? 'bg-accent-blue/15 border-accent-blue/40 text-accent-blue'
+                                : 'bg-white/[0.02] border-white/5 text-dim hover:text-white/60 hover:bg-white/5'
                                 }`}
                         >
                             x{size}
@@ -75,8 +75,8 @@ export const ProducerView: React.FC<ProducerViewProps> = ({ topicId, onMessagePr
                     onClick={handleProduce}
                     disabled={isPublishing}
                     className={`w-full h-12 rounded-xl flex items-center justify-center gap-3 transition-all duration-200 active:scale-[0.98] text-white font-bold text-sm uppercase tracking-wide ${isPublishing
-                            ? 'vibrant-gradient-blue opacity-70 scale-[0.99]'
-                            : 'vibrant-gradient-blue hover:shadow-[0_0_20px_rgba(0,210,255,0.3)]'
+                        ? 'vibrant-gradient-blue opacity-70 scale-[0.99]'
+                        : 'vibrant-gradient-blue hover:shadow-[0_0_20px_rgba(0,210,255,0.3)]'
                         }`}
                 >
                     <Play className={`w-4 h-4 fill-current ${isPublishing ? 'animate-ping' : ''}`} />

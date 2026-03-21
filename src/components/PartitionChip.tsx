@@ -1,5 +1,5 @@
 import { KafkaPartition } from '../types';
-import { HardDrive, Crown } from 'lucide-react';
+import { HardDrive } from 'lucide-react';
 import { motion } from 'framer-motion';
 
 interface PartitionChipProps {
@@ -21,7 +21,7 @@ export const PartitionChip: React.FC<PartitionChipProps> = ({ partition, consume
                 <div className="flex items-center gap-2">
                     <HardDrive className="w-3 h-3 text-accent-blue" />
                     <span className="text-[11px] font-bold font-mono text-white/80">P-{partition.id}</span>
-                    <Crown className="w-3 h-3 text-accent-yellow" title="Leader" />
+                    <span className="text-[10px] text-accent-yellow" title="Leader">★</span>
                 </div>
                 <div className="flex items-center gap-3 text-[9px] font-mono text-dim">
                     <span>LEO: <span className="text-white/60">{partition.logEndOffset}</span></span>

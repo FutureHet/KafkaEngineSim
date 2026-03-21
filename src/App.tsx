@@ -11,7 +11,7 @@ const TOPIC_ID = 'order-stream';
 const GROUP_ID = 'analytics-group';
 
 export default function App() {
-  const [tick, setTick] = useState(0);
+  const [, setTick] = useState(0);
   const [topicInitialized, setTopicInitialized] = useState(false);
   const [flowEvents, setFlowEvents] = useState<MessageFlowEvent[]>([]);
   const [flashPartition, setFlashPartition] = useState<{ brokerId: string; partitionId: number } | null>(null);
