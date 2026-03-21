@@ -1,5 +1,5 @@
 import { simulator } from '../engine/KafkaSimulator';
-import { Cpu, Users, ArrowDownCircle, RefreshCw, BarChart, Activity, Trash2 } from 'lucide-react';
+import { Cpu, ArrowDownCircle, RefreshCw, BarChart, Activity, Trash2 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 
 interface ConsumerViewProps {
