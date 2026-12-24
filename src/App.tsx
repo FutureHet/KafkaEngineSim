@@ -1,247 +1,306 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { AnimatePresence, motion } from 'framer-motion';
+import { Database, Network, Plus, Waves } from 'lucide-react';
 import { simulator } from './engine/KafkaSimulator';
+import { AppMode, InternalsTab, MessageFlowEvent } from './types';
+import { HeaderBar } from './components/HeaderBar';
 import { ProducerView } from './components/ProducerView';
 import { BrokerNodeComponent } from './components/BrokerNode';
 import { ConsumerView } from './components/ConsumerView';
-import { MessageFlowEvent } from './types';
-import { Database, Network, Waves, Zap, Activity, Plus, ArrowRight } from 'lucide-react';
-import { motion, AnimatePresence } from 'framer-motion';
-
-const TOPIC_ID = 'order-stream';
-const GROUP_ID = 'analytics-group';
+import { FlowOverlay } from './components/FlowOverlay';
+import { PartitionInspectorModal } from './components/PartitionInspectorModal';
+import { TopicManagerModal } from './components/TopicManagerModal';
+import { InternalsView } from './components/InternalsView';
+import { ScenariosBar } from './components/ScenariosBar';
+import { NarrationFooter } from './components/NarrationFooter';
 
 export default function App() {
+  simulator.ensureBootstrapped();
+
   const [, setTick] = useState(0);
-  const [topicInitialized, setTopicInitialized] = useState(false);
+  const [mode, setMode] = useState<AppMode>('overview');
+  const [internalsTab, setInternalsTab] = useState<InternalsTab>('kraft');
+  const [scenariosOpen, setScenariosOpen] = useState(false);
+  const [activeTopicId, setActiveTopicId] = useState<string>('order-stream');
   const [flowEvents, setFlowEvents] = useState<MessageFlowEvent[]>([]);
-  const [flashPartition, setFlashPartition] = useState<{ brokerId: string; partitionId: number } | null>(null);
+  const [flashTarget, setFlashTarget] = useState<{ brokerId: string; partitionId: number } | null>(null);
+  const [inspectTarget, setInspectTarget] = useState<{ topicId: string; partitionId: number } | null>(null);
+  const [showTopicModal, setShowTopicModal] = useState(false);
+  const [simSpeed, setSimSpeed] = useState(simulator.config.simSpeed);
+  const [paused, setPaused] = useState(simulator.config.paused);
 
-  // Bootstrap cluster
-  useEffect(() => {
-    if (!topicInitialized) {
-      simulator.createTopic(TOPIC_ID, 3);
-      simulator.addConsumer(GROUP_ID, 'consumer-0', TOPIC_ID);
-      setTopicInitialized(true);
-    }
-  }, [topicInitialized]);
+  const flowContainerRef = useRef<HTMLDivElement>(null);
+  const flashTimerRef = useRef<number | null>(null);
 
-  // Listen for flow events (message animations)
+  const forceUpdate = useCallback(() => setTick(t => t + 1), []);
+
+  // Ensure activeTopicId still exists after resets
+  const resolvedTopicId = simulator.topics.has(activeTopicId)
+    ? activeTopicId
+    : Array.from(simulator.topics.keys())[0] ?? 'order-stream';
+
+  // Flow event listener (produce, replicate, consume, elect, rebalance)
   useEffect(() => {
     const unsub = simulator.onFlow((event) => {
-      setFlowEvents(prev => [...prev, event]);
-      if (event.type === 'produce') {
-        setFlashPartition({ brokerId: event.brokerId, partitionId: event.partitionId });
-        setTimeout(() => setFlashPartition(null), 800);
+      if (event.type === 'produce' && event.targetBrokerId) {
+        setFlashTarget({ brokerId: event.targetBrokerId, partitionId: event.partitionId });
+        if (flashTimerRef.current) window.clearTimeout(flashTimerRef.current);
+        flashTimerRef.current = window.setTimeout(() => setFlashTarget(null), 450);
       }
-      // Auto-remove after animation completes
-      setTimeout(() => {
-        setFlowEvents(prev => prev.filter(e => e.id !== event.id));
-      }, 1500);
+
+      if (event.type === 'produce' || event.type === 'replicate' || event.type === 'consume') {
+        setFlowEvents(prev => [...prev.slice(-16), event]);
+        window.setTimeout(() => {
+          setFlowEvents(prev => prev.filter(e => e.id !== event.id));
+        }, 720);
+      }
     });
     return unsub;
   }, []);
 
-  // Consumer heartbeat
+  // Configurable engine clock
   useEffect(() => {
-    const interval = setInterval(() => {
-      simulator.consumerGroups.forEach(group => {
-        group.members.forEach(member => {
-          member.assignedPartitions.forEach(pId => {
-            const topicPartitions = simulator.partitions.get(group.topicId);
-            const partition = topicPartitions?.[pId];
-            if (partition && member.currentOffset < partition.logEndOffset) {
-              member.currentOffset += 1;
-            }
-          });
-        });
-      });
-      setTick(t => t + 1);
-    }, 200);
-    return () => clearInterval(interval);
-  }, []);
+    const ms = Math.max(120, Math.round(500 / simSpeed));
+    const timer = window.setInterval(() => {
+      if (!paused) {
+        simulator.step();
+        setTick(t => t + 1);
+      }
+    }, ms);
+    return () => window.clearInterval(timer);
+  }, [simSpeed, paused]);
 
-  const forceUpdate = useCallback(() => setTick(t => t + 1), []);
+  const handleReset = () => {
+    simulator.resetCluster(3, 'order-stream', 3, 2);
+    simulator.config.paused = false;
+    setPaused(false);
+    setSimSpeed(simulator.config.simSpeed);
+    setActiveTopicId('order-stream');
+    setInspectTarget(null);
+    setFlowEvents([]);
+    forceUpdate();
+  };
 
-  if (!topicInitialized) return null;
+  const handleScenarioAction = (actionKey: string) => {
+    const outcome = simulator.runScenarioAction(actionKey);
+    setPaused(simulator.config.paused);
+    setSimSpeed(simulator.config.simSpeed);
+    if (outcome.focusTopic) setActiveTopicId(outcome.focusTopic);
+    if (outcome.switchMode) setMode(outcome.switchMode);
+    if (outcome.switchInternalsTab) setInternalsTab(outcome.switchInternalsTab);
+    if (outcome.inspectPartition) setInspectTarget(outcome.inspectPartition);
+    forceUpdate();
+  };
 
-  const topicPartitions = simulator.partitions.get(TOPIC_ID) || [];
-  const group = simulator.consumerGroups.get(GROUP_ID);
-  const totalLag = simulator.getLag(TOPIC_ID, GROUP_ID);
-  const totalMessages = topicPartitions.reduce((acc, p) => acc + p.logEndOffset, 0);
-
-  // Build consumer offset map for broker nodes
-  const consumerOffsets = new Map<number, { offset: number; consumerId: string }>();
-  group?.members.forEach(member => {
-    member.assignedPartitions.forEach(pId => {
-      consumerOffsets.set(pId, { offset: member.currentOffset, consumerId: member.id });
-    });
-  });
-
-  const onlineBrokers = simulator.getOnlineBrokers();
-  const produceFlowActive = flowEvents.some(e => e.type === 'produce');
+  const onlineBrokers = simulator.getReachableBrokers();
+  const topicPartitions = simulator.partitions.get(resolvedTopicId) ?? [];
+  const topicGroups = simulator.getGroupsForTopic(resolvedTopicId);
+  const totalMessages = simulator.getTotalMessages(resolvedTopicId);
+  const totalLag = topicGroups.reduce((acc, g) => acc + simulator.getLag(resolvedTopicId, g.id), 0);
+  const underReplicated = simulator.getUnderReplicatedCount();
 
   return (
-    <div className="relative h-screen flex flex-col">
-      <div className="mesh-bg opacity-40" />
+    <div className="min-h-screen flex flex-col relative">
+      <div className="mesh-bg opacity-50" />
 
-      {/* Header */}
-      <header className="h-14 shrink-0 flex items-center justify-between px-6 border-b border-white/5 bg-black/40 backdrop-blur-xl z-50">
-        <div className="flex items-center gap-4">
-          <div className="w-8 h-8 vibrant-gradient-blue rounded-lg flex items-center justify-center neon-border-blue">
-            <Zap className="w-4 h-4 text-white" />
-          </div>
-          <div>
-            <h1 className="text-sm font-bold tracking-tight text-white/90">
-              Kafka Engine <span className="text-accent-blue font-mono font-normal text-xs">v1.2</span>
-            </h1>
-            <span className="flex items-center gap-1 text-[9px] text-accent-green font-bold uppercase tracking-widest">
-              <Activity className="w-2.5 h-2.5 animate-pulse" /> {onlineBrokers.length} Brokers Online
-            </span>
-          </div>
-        </div>
+      <HeaderBar
+        mode={mode}
+        onModeChange={setMode}
+        scenariosOpen={scenariosOpen}
+        onToggleScenarios={() => setScenariosOpen(v => !v)}
+        onlineBrokers={onlineBrokers.length}
+        totalBrokers={simulator.brokers.length}
+        totalMessages={totalMessages}
+        totalLag={totalLag}
+        partitionCount={topicPartitions.length}
+        underReplicated={underReplicated}
+        paused={paused}
+        simSpeed={simSpeed}
+        onTogglePause={() => {
+          const next = !paused;
+          simulator.config.paused = next;
+          setPaused(next);
+          forceUpdate();
+        }}
+        onStep={() => {
+          simulator.step(true);
+          forceUpdate();
+        }}
+        onSpeedChange={(s) => {
+          simulator.config.simSpeed = s;
+          setSimSpeed(s);
+          forceUpdate();
+        }}
+        onReset={handleReset}
+      />
 
-        <div className="flex gap-6 items-center text-right">
-          <div>
-            <div className="text-[9px] text-dim uppercase tracking-widest font-bold">Messages</div>
-            <div className="text-sm font-mono text-accent-blue neon-text-blue">{totalMessages}</div>
-          </div>
-          <div className="w-px h-6 bg-white/10" />
-          <div>
-            <div className="text-[9px] text-dim uppercase tracking-widest font-bold">Lag</div>
-            <div className={`text-sm font-mono ${totalLag > 5 ? 'text-accent-red neon-text-red animate-pulse' : 'text-accent-green neon-text-green'}`}>
-              {totalLag}
-            </div>
-          </div>
-          <div className="w-px h-6 bg-white/10" />
-          <div>
-            <div className="text-[9px] text-dim uppercase tracking-widest font-bold">Partitions</div>
-            <div className="text-sm font-mono text-accent-purple">{topicPartitions.length}</div>
-          </div>
-        </div>
-      </header>
+      <AnimatePresence>
+        {scenariosOpen && (
+          <ScenariosBar
+            onRunAction={handleScenarioAction}
+            onClose={() => setScenariosOpen(false)}
+          />
+        )}
+      </AnimatePresence>
 
-      {/* Main Layout: Producer → Brokers → Consumers */}
-      <main className="flex-1 flex items-stretch gap-0 overflow-hidden relative z-10">
-
-        {/* Left: Producer */}
-        <motion.div
-          initial={{ opacity: 0, x: -20 }}
-          animate={{ opacity: 1, x: 0 }}
-          className="w-[300px] shrink-0 flex flex-col glass-panel m-4 mr-0 overflow-hidden"
+      {/* Main Content */}
+      {mode === 'overview' ? (
+        <main
+          ref={flowContainerRef}
+          className="flex-1 grid grid-cols-1 lg:grid-cols-[290px_minmax(0,1fr)_320px] gap-4 p-4 relative z-10 overflow-x-hidden"
         >
-          <div className="px-4 py-3 border-b border-white/5 flex items-center justify-between bg-accent-blue/5">
-            <div className="flex items-center gap-2">
-              <Network className="w-3.5 h-3.5 text-accent-blue" />
-              <span className="text-[10px] font-bold uppercase tracking-widest text-white/70">Producer</span>
-            </div>
-            <span className="text-[8px] px-1.5 py-0.5 rounded bg-accent-blue/10 text-accent-blue border border-accent-blue/20 font-mono">
-              {TOPIC_ID}
-            </span>
-          </div>
-          <div className="flex-1 overflow-y-auto custom-scrollbar p-4">
-            <ProducerView topicId={TOPIC_ID} onMessageProduced={forceUpdate} />
-          </div>
-        </motion.div>
+          {/* SVG live packet overlay */}
+          <FlowOverlay containerRef={flowContainerRef} events={flowEvents} />
 
-        {/* Flow Arrow: Producer → Broker */}
-        <div className="flex items-center px-2 shrink-0">
-          <motion.div
-            animate={produceFlowActive ? {
-              color: ['#00d2ff', '#00ffaa', '#00d2ff'],
-              scale: [1, 1.3, 1],
-            } : {}}
-            transition={{ duration: 0.6 }}
-            className="text-white/10"
+          {/* Left: Producer */}
+          <motion.section
+            data-panel="producer"
+            initial={{ opacity: 0, x: -16 }}
+            animate={{ opacity: 1, x: 0 }}
+            className="flex flex-col glass-panel overflow-hidden lg:max-h-[calc(100vh-120px)]"
           >
-            <ArrowRight className="w-5 h-5" />
-          </motion.div>
-        </div>
-
-        {/* Center: Broker Cluster */}
-        <motion.section
-          initial={{ opacity: 0, y: 20 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ delay: 0.1 }}
-          className="flex-1 flex flex-col my-4 overflow-hidden"
-        >
-          {/* Cluster header */}
-          <div className="flex items-center justify-between px-4 py-2.5 bg-white/[0.02] rounded-t-xl border border-white/5 border-b-0">
-            <div className="flex items-center gap-2">
-              <Database className="w-4 h-4 text-accent-purple" />
-              <span className="text-[10px] font-bold uppercase tracking-widest text-white/70">Broker Cluster</span>
-              <span className="text-[9px] text-dim font-mono ml-2">{simulator.brokers.length} total / {onlineBrokers.length} online</span>
+            <div className="px-4 py-2.5 border-b border-white/10 flex items-center justify-between bg-accent-blue/5 shrink-0">
+              <div className="flex items-center gap-2">
+                <Network className="w-3.5 h-3.5 text-accent-blue" />
+                <span className="text-[10px] font-bold uppercase tracking-widest text-white/85">Producer</span>
+              </div>
+              <span className="text-[8px] px-1.5 py-0.5 rounded bg-accent-blue/10 text-accent-blue border border-accent-blue/20 font-mono">
+                acks={simulator.config.acks}
+              </span>
             </div>
-            <button
-              onClick={() => { simulator.addBroker(); forceUpdate(); }}
-              className="flex items-center gap-1.5 text-[9px] font-bold uppercase tracking-widest text-accent-purple bg-accent-purple/10 hover:bg-accent-purple/20 border border-accent-purple/20 px-3 py-1.5 rounded-lg transition-all"
-            >
-              <Plus className="w-3 h-3" /> Add Broker
-            </button>
-          </div>
+            <div className="flex-1 overflow-y-auto custom-scrollbar p-3.5">
+              <ProducerView
+                topicId={resolvedTopicId}
+                onSelectTopic={(tId) => {
+                  setActiveTopicId(tId);
+                  forceUpdate();
+                }}
+                onMessageProduced={forceUpdate}
+              />
+            </div>
+          </motion.section>
 
-          {/* Broker grid */}
-          <div className="flex-1 overflow-y-auto custom-scrollbar bg-white/[0.01] border border-white/5 rounded-b-xl p-4">
-            <div className="grid grid-cols-1 gap-4 auto-rows-min">
+          {/* Center: Broker Cluster */}
+          <motion.section
+            initial={{ opacity: 0, y: 12 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ delay: 0.05 }}
+            className="flex flex-col min-w-0 lg:max-h-[calc(100vh-120px)]"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 bg-white/[0.03] rounded-t-2xl border border-white/10 border-b-0 shrink-0">
+              <div className="flex items-center gap-2">
+                <Database className="w-4 h-4 text-accent-purple" />
+                <span className="text-[10px] font-bold uppercase tracking-widest text-white/85">Broker Cluster</span>
+                <span className="text-[9px] text-dim font-mono">
+                  {onlineBrokers.length}/{simulator.brokers.length} online • {resolvedTopicId}
+                </span>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={() => setShowTopicModal(true)}
+                  className="flex items-center gap-1 text-[9px] font-bold uppercase tracking-widest text-accent-blue bg-accent-blue/10 hover:bg-accent-blue/20 border border-accent-blue/25 px-2.5 py-1.5 rounded-lg transition-all"
+                >
+                  <Database className="w-3 h-3" /> Topics ({simulator.topics.size})
+                </button>
+                <button
+                  onClick={() => {
+                    simulator.addBroker();
+                    forceUpdate();
+                  }}
+                  className="flex items-center gap-1 text-[9px] font-bold uppercase tracking-widest text-accent-purple bg-accent-purple/10 hover:bg-accent-purple/20 border border-accent-purple/25 px-2.5 py-1.5 rounded-lg transition-all"
+                >
+                  <Plus className="w-3 h-3" /> Broker
+                </button>
+              </div>
+            </div>
+
+            <div className="flex-1 overflow-y-auto custom-scrollbar bg-white/[0.015] border border-white/10 rounded-b-2xl p-3.5 space-y-3">
+              {/* Legend */}
+              <div className="flex flex-wrap items-center gap-3 text-[9px] font-mono text-dim px-1">
+                <span className="flex items-center gap-1"><span className="text-accent-yellow">★</span> L-# = Leader</span>
+                <span className="flex items-center gap-1"><span className="text-accent-purple">F-#</span> = Follower Replica</span>
+                <span className="flex items-center gap-1"><span className="w-2 h-2 rounded-sm bg-accent-green inline-block" /> HW = Committed</span>
+                <span className="ml-auto text-white/40">Click any partition to inspect log & segments</span>
+              </div>
+
               <AnimatePresence>
                 {simulator.brokers.map(broker => (
                   <BrokerNodeComponent
                     key={broker.id}
                     broker={broker}
-                    partitions={simulator.getPartitionsForBroker(broker.id)}
-                    consumerOffsets={consumerOffsets}
-                    onRemove={() => { simulator.removeBroker(broker.id); forceUpdate(); }}
-                    flashPartitionId={flashPartition?.brokerId === broker.id ? flashPartition.partitionId : null}
+                    replicas={simulator.getReplicasForBroker(broker.id, resolvedTopicId)}
+                    groups={topicGroups}
+                    canKill={onlineBrokers.length > 1}
+                    onKill={() => {
+                      simulator.killBroker(broker.id);
+                      forceUpdate();
+                    }}
+                    onRestart={() => {
+                      simulator.restartBroker(broker.id);
+                      forceUpdate();
+                    }}
+                    flashPartitionId={flashTarget?.brokerId === broker.id ? flashTarget.partitionId : null}
+                    onInspectPartition={(tId, pId) => setInspectTarget({ topicId: tId, partitionId: pId })}
                   />
                 ))}
               </AnimatePresence>
             </div>
-          </div>
-        </motion.section>
+          </motion.section>
 
-        {/* Flow Arrow: Broker → Consumer */}
-        <div className="flex items-center px-2 shrink-0">
-          <div className="text-white/10">
-            <ArrowRight className="w-5 h-5" />
-          </div>
-        </div>
-
-        {/* Right: Consumer Group */}
-        <motion.div
-          initial={{ opacity: 0, x: 20 }}
-          animate={{ opacity: 1, x: 0 }}
-          transition={{ delay: 0.2 }}
-          className="w-[320px] shrink-0 flex flex-col glass-panel m-4 ml-0 overflow-hidden"
-        >
-          <div className="px-4 py-3 border-b border-white/5 flex items-center justify-between bg-accent-green/5">
-            <div className="flex items-center gap-2">
-              <Waves className="w-3.5 h-3.5 text-accent-green" />
-              <span className="text-[10px] font-bold uppercase tracking-widest text-white/70">Consumers</span>
+          {/* Right: Consumer Groups */}
+          <motion.section
+            initial={{ opacity: 0, x: 16 }}
+            animate={{ opacity: 1, x: 0 }}
+            transition={{ delay: 0.1 }}
+            className="flex flex-col glass-panel overflow-hidden lg:max-h-[calc(100vh-120px)]"
+          >
+            <div className="px-4 py-2.5 border-b border-white/10 flex items-center justify-between bg-accent-green/5 shrink-0">
+              <div className="flex items-center gap-2">
+                <Waves className="w-3.5 h-3.5 text-accent-green" />
+                <span className="text-[10px] font-bold uppercase tracking-widest text-white/85">Consumer Groups</span>
+              </div>
+              <span className="text-[8px] px-1.5 py-0.5 rounded bg-accent-green/10 text-accent-green border border-accent-green/20 font-mono">
+                {topicGroups.length} group{topicGroups.length === 1 ? '' : 's'}
+              </span>
             </div>
-            <span className="text-[8px] px-1.5 py-0.5 rounded bg-accent-green/10 text-accent-green border border-accent-green/20 font-mono">
-              {GROUP_ID}
-            </span>
-          </div>
-          <div className="flex-1 overflow-y-auto custom-scrollbar">
-            <ConsumerView groupId={GROUP_ID} topicId={TOPIC_ID} onConsume={forceUpdate} />
-          </div>
-        </motion.div>
-      </main>
+            <div className="flex-1 overflow-hidden">
+              <ConsumerView topicId={resolvedTopicId} onUpdate={forceUpdate} />
+            </div>
+          </motion.section>
+        </main>
+      ) : (
+        <InternalsView
+          activeTab={internalsTab}
+          onTabChange={setInternalsTab}
+          topicId={resolvedTopicId}
+          onInspectPartition={(tId, pId) => setInspectTarget({ topicId: tId, partitionId: pId })}
+          onUpdate={forceUpdate}
+        />
+      )}
 
-      {/* Footer */}
-      <footer className="h-7 shrink-0 bg-black/60 flex items-center justify-between px-6 text-[8px] text-dim font-bold uppercase tracking-widest z-50 border-t border-white/5">
-        <div className="flex gap-6">
-          <span className="flex items-center gap-1.5">
-            <div className="w-1.5 h-1.5 rounded-full bg-accent-green" /> Cluster: Nominal
-          </span>
-          <span className="flex items-center gap-1.5">
-            <div className="w-1.5 h-1.5 rounded-full bg-accent-purple" /> Replication: ISR Synced
-          </span>
-          <span className="flex items-center gap-1.5">
-            <div className="w-1.5 h-1.5 rounded-full bg-accent-blue" /> Strategy: Hash Partitioning
-          </span>
-        </div>
-        <span className="text-white/20">Kafka Engine Simulator</span>
-      </footer>
+      <NarrationFooter />
+
+      {/* Modals */}
+      <AnimatePresence>
+        {inspectTarget && (
+          <PartitionInspectorModal
+            topicId={inspectTarget.topicId}
+            partitionId={inspectTarget.partitionId}
+            onClose={() => setInspectTarget(null)}
+            onUpdate={forceUpdate}
+          />
+        )}
+        {showTopicModal && (
+          <TopicManagerModal
+            onClose={() => setShowTopicModal(false)}
+            onSelectTopic={(tId) => {
+              setActiveTopicId(tId);
+              forceUpdate();
+            }}
+            onUpdate={forceUpdate}
+          />
+        )}
+      </AnimatePresence>
     </div>
   );
 }
